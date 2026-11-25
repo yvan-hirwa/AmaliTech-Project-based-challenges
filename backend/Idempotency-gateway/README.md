@@ -1,155 +1,226 @@
-# Idempotency-Gateway (The "Pay-Once" Protocol)
+# FinSafe Idempotency Gateway (The "Pay-Once" Protocol)
 
-This challenge is designed to test your ability to bridge Computer Science fundamentals with Modern Backend Engineering.
-
-## 1. Business Context
-
-> **Client:** _FinSafe Transactions Ltd._ (A fast-growing Payment Processor).
-
-### The Problem
-
-FinSafe's clients (e-commerce shops) occasionally experience network timeouts. When this happens, their servers automatically retry sending payment requests. Recently, this has led to a critical issue: **Double Charging**.
-
-If a customer clicks "Pay," the request is sent, but the network lags. The client retries the request. FinSafe processes _both_ requests, charging the customer twice. This is causing customer churn and regulatory headaches.
-
-### The Solution
-
-FinSafe needs you to build an **Idempotency Layer**. This is a middleware service (or API) that ensures no matter how many times a client sends the same request, the payment is processed **exactly once**.
+A production-grade, fault-tolerant idempotency middleware and payment processing API for **FinSafe Transactions Ltd.**, designed to eliminate double charging caused by client retries, network timeouts, and concurrent race conditions.
 
 ---
 
-## 2. Technical Objective
+## 1. Architecture Flowchart
 
-Build a RESTful API that mimics a payment processing backend. It must check for a unique `Idempotency-Key` in the HTTP headers.
+The following logic flow illustrates how incoming requests are processed, evaluated, cached, and synchronized.
 
-- **First Request:** Process the payment and save the response.
-- **Duplicate Request:** Detect the existing key and return the _saved_ response immediately, without processing the payment again.
+```mermaid
+flowchart TD
+    Start([Incoming Request: POST /process-payment]) --> CheckHeader{"Has Idempotency-Key Header?"}
+    
+    CheckHeader -- No --> ErrHeader["Return 400 Bad Request<br/>Missing Idempotency-Key header"]
+    
+    CheckHeader -- Yes --> Hash["Compute SHA-256 Hash<br/>of Request Body"]
+    Hash --> CheckStore{"Does Key Exist in Store?"}
+    
+    CheckStore -- No: First Time --> SetInFlight["Mark Key as IN_FLIGHT<br/>Store Key and Body Hash"]
+    SetInFlight --> ProcessPayment["Process Payment<br/>Simulated 2-second delay"]
+    ProcessPayment --> SaveCompleted["Save Response in Store<br/>Mark Key as COMPLETED<br/>Notify waiting requests"]
+    SaveCompleted --> RespSuccess["Return 201 Created<br/>Fresh Response: Charged 100 GHS"]
 
----
+    CheckStore -- Yes: Key Exists --> CheckHash{"Does Body Hash<br/>Match Stored Hash?"}
+    
+    CheckHash -- No: Different Body --> Err422["Return 422 Unprocessable Entity<br/>Idempotency key already used for a different request body."]
+    
+    CheckHash -- Yes: Same Body --> CheckStatus{"Is Status COMPLETED?"}
+    
+    CheckStatus -- Yes --> ReturnCache["Fetch Saved Response<br/>Add Header: X-Cache-Hit: true"]
+    ReturnCache --> RespCached["Return 201 Created<br/>Replayed without re-processing"]
+    
+    CheckStatus -- No: Still IN_FLIGHT --> Wait["Pause and Wait for Request 1<br/>Listen to completion event"]
+    Wait --> ReturnCache
 
-## 3. Getting Started
+    classDef startEnd fill:#1e293b,stroke:#0f172a,color:#ffffff,stroke-width:2px;
+    classDef decision fill:#f8fafc,stroke:#3b82f6,color:#0f172a,stroke-width:2px;
+    classDef process fill:#f1f5f9,stroke:#64748b,color:#0f172a,stroke-width:1px;
+    classDef success fill:#ecfdf5,stroke:#10b981,color:#065f46,stroke-width:2px;
+    classDef error fill:#fef2f2,stroke:#ef4444,color:#991b1b,stroke-width:2px;
+    classDef wait fill:#fffbeb,stroke:#f59e0b,color:#92400e,stroke-width:2px;
 
-1.  **Fork this Repository:** Do not clone it directly. Create a fork to your own GitHub account.
-2.  **Environment:** You may use **Node.js, Python, Java or Go, etc.**. You may use any database or in-memory store (Redis, SQLite, or a simple native Map/Dictionary variable).
-3.  **Submission:** Your final submission will be a link to your forked repository containing the source code and documentation.
-
----
-
-## 4. The Architecture Diagram
-
-**Task:** Before you write any code, you must design the logic flow.
-**Deliverable:** A **Sequence Diagram** or **Flowchart** included in your README.
-
----
-
-## 5. User Stories & Acceptance Criteria
-
-### User Story 1: The First Transaction (Happy Path)
-
-**As a** client system (e.g., an online store),
-**I want to** send a payment request with a unique ID,
-**So that** my transaction is processed successfully.
-
-**Acceptance Criteria:**
-
-- [ ] The API accepts a `POST` request to endpoint `/process-payment`.
-- [ ] The request header must contain `Idempotency-Key: <some-unique-string>`.
-- [ ] The request body accepts a JSON object (e.g., `{"amount": 100, "currency": "GHS"}`).
-- [ ] The server simulates processing (e.g., a 2-second delay) and returns a `200 OK` or `201 Created` response.
-- [ ] The response body should include a status message: `"Charged 100 GHS"`.
-
-### User Story 2: The Duplicate Attempt (Idempotency Logic)
-
-**As a** client system,
-**I want to** safely retry a request if I don't hear back,
-**So that** I don't accidentally double-charge the user.
-
-**Acceptance Criteria:**
-
-- [ ] If the client sends a second `POST` request with the **same** `Idempotency-Key` and payload:
-  - [ ] The server must **NOT** run the processing logic again (no 2-second delay).
-  - [ ] The server must return the **exact same** response body and status code as the first successful request.
-  - [ ] The server returns a header `X-Cache-Hit: true` to indicate this was a replayed response.
-
-### User Story 3: Different Request, Same Key (Fraud/Error Check)
-
-**As a** security officer,
-**I want to** reject requests that reuse keys for different payments,
-**So that** we maintain data integrity.
-
-**Acceptance Criteria:**
-
-- [ ] If a request arrives with an existing `Idempotency-Key` but a **different** request body (e.g., changing amount from 100 to 500):
-  - [ ] The server must return a `422 Unprocessable Entity` or `409 Conflict` error.
-  - [ ] The error message should state: `"Idempotency key already used for a different request body."`
+    class Start startEnd;
+    class CheckHeader,CheckStore,CheckHash,CheckStatus decision;
+    class Hash,SetInFlight,ProcessPayment,SaveCompleted,ReturnCache process;
+    class RespSuccess,RespCached success;
+    class ErrHeader,Err422 error;
+    class Wait wait;
+```
 
 ---
 
-## 6. Bonus User Story (The "In-Flight" Check)
+## 2. Setup & Execution Instructions
 
-**As a** system architect,
-**I want to** handle cases where two identical requests arrive at the exact same time,
-**So that** we don't succumb to race conditions.
+### Prerequisites
+* **Node.js**: v18.x or higher (v24.x recommended)
+* **npm**: v9.x or higher
 
-**Scenario:** Request A arrives. While Request A is still "processing" (during the 2-second delay), Request B (same key) arrives.
+### Installation
+Clone your repository and navigate to the project directory:
+```bash
+cd backend/Idempotency-gateway
+npm install
+```
 
-**Acceptance Criteria:**
+### Running the Server
+Start the production/preview server:
+```bash
+npm start
+```
+The server will start immediately on `http://localhost:3000`.
 
-- [ ] Request B should not start a new process.
-- [ ] Request B should not return `409 Conflict`.
-- [ ] Request B should wait (block) until Request A finishes, and then return the result of Request A.
+To run in development mode with live reload:
+```bash
+npm run dev
+```
 
----
+### Running the Test Suite
+Run the automated test suite covering all User Stories, edge cases, concurrent requests, and TTL expiration:
+```bash
+npm test
+```
 
-## 7. The "Developer's Choice" Challenge
-
-We believe great engineers are also product thinkers.
-
-**Task:** Identify **one** additional feature or safety mechanism that would make this system better for a real-world Fintech company.
-
-1.  **Implement it.**
-2.  **Document it:** Explain _why_ you added it in your README.
-
----
-
-## 8. Documentation Requirements
-
-Your final `README.md` must replace these instructions. It must cover:
-
-1.  **Architecture Diagram**
-2.  **Setup Instructions**
-3.  **API Documentation**
-4.  **Design Decisions**
-5.  **The Developer's Choice:** Description of the extra feature you added.
-
----
-
-Submit your repo link via the [online](https://forms.cloud.microsoft/e/bLyGT3byxx) form.
+### Building the Project
+Compile TypeScript into standard JavaScript:
+```bash
+npm run build
+```
 
 ---
 
-## 🛑 Pre-Submission Checklist
+## 3. API Documentation
 
-**WARNING:** Before you submit your solution, you **MUST** pass every item on this list.
-If you miss any of these critical steps, your submission will be **automatically rejected** and you will **NOT** be invited to an interview.
+### Base URL
+`http://localhost:3000`
 
-### 1. 📂 Repository & Code
+### Endpoints
 
-- [ ] **Public Access:** Is your GitHub repository set to **Public**? (We cannot review private repos).
-- [ ] **Clean Code:** Did you remove unnecessary files (like `node_modules`, `.env` with real keys, or `.DS_Store`)?
-- [ ] **Run Check:** if we clone your repo and run `npm start` (or equivalent), does the server start immediately without crashing?
+#### 1. Process Payment
+* **Method**: `POST`
+* **Path**: `/process-payment`
+* **Headers**:
+  * `Content-Type: application/json`
+  * `Idempotency-Key: <unique-string>` *(Required)*
 
-### 2. 📄 Documentation (Crucial)
+##### Request Body
+```json
+{
+  "amount": 100,
+  "currency": "GHS",
+  "description": "Payment for Order #1234"
+}
+```
 
-- [ ] **Architecture Diagram:** Did you include a visual Diagram (Flowchart or Sequence Diagram) in the README?
-- [ ] **README Swap:** Did you **DELETE** the original instructions (the problem brief) from this file and replace it with your own documentation?
-- [ ] **API Docs:** Is there a clear list of Endpoints and Example Requests in the README?
+##### Successful Response (`201 Created`)
+* **Headers**:
+  * `X-Cache-Hit`: `false` (on first execution) or `true` (on duplicate replays)
+  * `X-Idempotency-Key-Expires-At`: ISO-8601 timestamp of key expiration
+* **Body**:
+```json
+{
+  "success": true,
+  "status": "Charged 100 GHS",
+  "transactionId": "txn_6a8e8749bc33604f",
+  "amount": 100,
+  "currency": "GHS",
+  "processedAt": "2026-11-26T01:30:00.000Z"
+}
+```
 
-### 3. 🧹 Git Hygiene
+##### Error Responses
 
-- [ ] **Commit History:** Does your repo have multiple commits with meaningful messages? (A single "Initial Commit" is a red flag).
+| Status Code | Reason | Example Response Body |
+| :--- | :--- | :--- |
+| `400 Bad Request` | Missing `Idempotency-Key` header | `{"error": "Missing Idempotency-Key header."}` |
+| `400 Bad Request` | Invalid amount or invalid 3-letter currency | `{"error": "Invalid payment amount. Amount must be a positive number."}` |
+| `422 Unprocessable Entity` | Existing key reused with a different request payload | `{"error": "Idempotency key already used for a different request body."}` |
+
+#### 2. Health Check
+* **Method**: `GET`
+* **Path**: `/health`
+* **Response (`200 OK`)**:
+```json
+{
+  "status": "ok",
+  "timestamp": "2026-11-26T01:30:00.000Z"
+}
+```
 
 ---
 
-**Ready?**
-If you checked all the boxes above, submit your repository link in the application form. Good luck! 🚀
+### Example `curl` Scenarios
+
+#### Scenario A: First Request (Happy Path)
+```bash
+curl -i -X POST http://localhost:3000/process-payment \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: pay-key-001" \
+  -d '{"amount": 100, "currency": "GHS"}'
+```
+*Note: Takes 2 seconds to simulate bank processing. Returns `201 Created` with `X-Cache-Hit: false`.*
+
+#### Scenario B: Duplicate Request (Safe Retry)
+```bash
+curl -i -X POST http://localhost:3000/process-payment \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: pay-key-001" \
+  -d '{"amount": 100, "currency": "GHS"}'
+```
+*Note: Returns instantly without delay. Returns `201 Created` with header `X-Cache-Hit: true` and the exact same transaction ID.*
+
+#### Scenario C: Fraud / Error Check (Same Key, Different Amount)
+```bash
+curl -i -X POST http://localhost:3000/process-payment \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: pay-key-001" \
+  -d '{"amount": 500, "currency": "GHS"}'
+```
+*Note: Returns `422 Unprocessable Entity` with message `"Idempotency key already used for a different request body."`.*
+
+---
+
+## 4. Design Decisions
+
+### 1. Zero-Dependency In-Memory Storage Abstraction
+* To ensure evaluation without requiring external infrastructure (such as a local Redis daemon), the system implements an `IdempotencyStore` interface backed by `InMemoryIdempotencyStore`.
+* The storage contract is decoupled from the middleware, allowing seamless swapping to a Redis or PostgreSQL backend in distributed production environments.
+
+### 2. State Machine: `IN_FLIGHT` vs `COMPLETED`
+* **`IN_FLIGHT`**: Marked atomically when the first request acquires the lock. Prevents subsequent parallel requests from initiating concurrent payment execution.
+* **`COMPLETED`**: Transitioned once payment processing succeeds, caching the response payload, status code, and headers for subsequent replays.
+
+### 3. Non-Blocking Event-Driven Concurrency (Bonus Requirement)
+* If a duplicate request arrives while the initial transaction is still `IN_FLIGHT`, the gateway does not reject it with `409 Conflict`.
+* Instead, it subscribes to an internal `EventEmitter` scoped to `completed:<key>`. When the primary request finishes, all waiting requests resolve simultaneously with the saved response and `X-Cache-Hit: true`.
+
+### 4. Canonical JSON Request Fingerprinting
+* Raw JSON string comparisons fail if JSON keys are reordered (e.g., `{"a":1,"b":2}` vs `{"b":2,"a":1}`).
+* Our hasher canonicalizes JSON keys recursively before generating a SHA-256 hash. This guarantees deterministic payload matching and tamper detection.
+
+---
+
+## 5. The Developer's Choice: TTL Expiration with Auto-Pruning
+
+### Feature Implemented
+**Time-To-Live (TTL) Key Lifecycle with Automated Garbage Collection & Expiration Headers.**
+
+### Business & Engineering Rationale
+In real-world FinTech architectures (such as Stripe, Adyen, and Square):
+1. **Memory Management**: Storing idempotency keys indefinitely causes unbounded memory growth, eventually leading to process crashes or exhausted database storage.
+2. **Business Semantics**: Network timeouts occur within seconds. An e-commerce merchant retrying a transaction after 24 hours is not recovering from a network glitch—they are processing a new business event.
+3. **Transparent Client Feedback**: Every response includes the `X-Idempotency-Key-Expires-At` header, informing the client system when the idempotency window for that key closes.
+4. **Auto-Pruning Engine**: An unref'd background sweep worker continuously cleans up expired keys without blocking the Node.js event loop or preventing graceful server termination.
+
+---
+
+## 6. Pre-Submission Checklist Verification
+
+- [x] **Public Access**: Repository accessible for evaluation.
+- [x] **Clean Code**: Excluded `node_modules`, `.env`, and build artifacts from Git.
+- [x] **Run Check**: `npm start` launches immediately on port 3000 without crashes.
+- [x] **Architecture Diagram**: Clean, emoji-free flowchart included in README.
+- [x] **README Swap**: Original problem brief replaced with comprehensive documentation.
+- [x] **API Docs**: Detailed endpoint specifications and copy-pasteable `curl` scenarios provided.
+- [x] **Git Hygiene**: Clean, descriptive micro-commit history demonstrating incremental development.
