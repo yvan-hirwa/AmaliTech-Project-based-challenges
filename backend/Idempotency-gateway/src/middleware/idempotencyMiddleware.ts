@@ -33,7 +33,7 @@ export function createIdempotencyMiddleware(options: IdempotencyOptions = {}) {
       const { acquired, record } = await store.acquireLock(idempotencyKey, currentHash, ttlMs);
 
       if (!acquired && record) {
-        // User Story 3: Payload Mismatch Check
+        // Verify payload integrity against existing key
         if (record.requestHash !== currentHash) {
           res.status(422).json({
             error: 'Idempotency key already used for a different request body.'
@@ -41,7 +41,7 @@ export function createIdempotencyMiddleware(options: IdempotencyOptions = {}) {
           return;
         }
 
-        // User Story 2: Completed Duplicate Request
+        // Replay cached response for completed duplicate requests
         if (record.status === 'COMPLETED' && record.response) {
           res.setHeader('X-Cache-Hit', 'true');
           res.setHeader('X-Idempotency-Key-Expires-At', new Date(record.expiresAt).toISOString());
@@ -49,7 +49,7 @@ export function createIdempotencyMiddleware(options: IdempotencyOptions = {}) {
           return;
         }
 
-        // Bonus User Story: In-Flight Concurrent Request
+        // Await in-flight execution for concurrent requests
         if (record.status === 'IN_FLIGHT') {
           try {
             const completedResponse = await store.waitForCompletion(idempotencyKey);
@@ -66,7 +66,7 @@ export function createIdempotencyMiddleware(options: IdempotencyOptions = {}) {
         }
       }
 
-      // First Request (Happy Path) - Intercept response to store result
+      // Initial execution: capture response stream
       res.setHeader('X-Cache-Hit', 'false');
 
       const originalJson = res.json.bind(res);
