@@ -4,6 +4,13 @@ A production-grade, fault-tolerant idempotency middleware and payment processing
 
 ---
 
+## Video Walkthrough
+
+Watch the project architecture walkthrough, engineering decisions, and live terminal demo:
+**[Watch Video Walkthrough on VEED](https://www.veed.io/view/0e191ccc-d3c5-4c60-bd90-25f527ce82c5?source=Dashboard&panel=share)**
+
+---
+
 ## 1. Architecture Flowchart
 
 The following logic flow illustrates how incoming requests are processed, evaluated, cached, and synchronized.
